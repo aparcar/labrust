@@ -7,6 +7,7 @@ the everyday basics of `labgrid-client`:
 - listing places and resources, acquiring and releasing places
 - power control through [pdudaemon](https://github.com/pdudaemon/pdudaemon)
 - serial console access
+- staging files on the place's TFTP server
 
 Command names, aliases, options, environment variables and messages follow
 `labgrid-client`, so existing habits and scripts carry over.
@@ -32,6 +33,7 @@ labrust resources         # list resources, alias: r
 labrust acquire           # alias: lock
 labrust power cycle       # on | off | cycle | get, alias: pw
 labrust console           # alias: con, exit with Ctrl-]
+labrust stage fw.itb       # copy to the TFTP server, print the path to load
 labrust release           # alias: unlock, -k to kick another user
 ```
 
@@ -99,6 +101,21 @@ baud rate. Exit with **Ctrl-]**; Ctrl-C is passed to the target.
 The console waits up to 10 seconds for the serial port to become available
 (forever with `--loop`) and ends when the place is released.
 
+**`stage FILE [-n NAME]`**: makes `FILE` available on the place's
+`RemoteTFTPProvider` and prints the path the target loads it from, as
+labgrid's `TFTPProviderDriver.stage()` does. labgrid-client has no such
+command. The file is copied over ssh to the exporter host, into labgrid's
+cache (`/var/cache/labgrid/$USER/<sha256>/`, which must be writable), and
+linked into the TFTP directory; a file that is already in the cache is not
+sent again. `-n` selects a resource by name when the place has several. For
+example, to boot an image from U-Boot:
+
+```sh
+labrust stage openwrt-initramfs.itb     # prints e.g. openwrt-initramfs.itb
+labrust console
+# in U-Boot: tftpboot ${loadaddr} openwrt-initramfs.itb; bootm ${loadaddr}
+```
+
 ### Proxying
 
 Resources whose exporter sets `proxy_required` are reached through their
@@ -118,6 +135,10 @@ labrust -P exporter-host power cycle
 
 - Only the commands above exist, and power control supports only
   `PDUDaemonPort`.
+- `stage` is labrust's own command (labgrid stages files from drivers). It
+  copies with `ssh` and `cat` instead of rsync, skips labgrid's check for a
+  local file on an NFS share the exporter also mounts, and honours `-P` for
+  the ssh connection to the exporter.
 - The console is built in instead of running `microcom`, so it exits with
   Ctrl-] rather than microcom's key sequence.
 - No environment config files (`-c` / `LG_ENV`) and no drivers from a place's

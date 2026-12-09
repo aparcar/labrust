@@ -8,7 +8,8 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 libc = "0.2.191"
 prost = "0.14.6"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "time", "process", "sync", "signal"] }
+sha2 = "0.10"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "net", "io-util", "io-std", "time", "process", "sync", "signal"] }
 tokio-stream = "0.1.19"
 tonic = { version = "0.14.9", features = ["tls-ring", "tls-native-roots"] }
 tonic-prost = "0.14.9"

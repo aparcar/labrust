@@ -217,6 +217,52 @@ pub fn get_user() -> Result<String, String> {
     }
 }
 
+/// `labgrid.util.helper.get_user()`, which names the per-user file cache on
+/// exporters: `USER`, otherwise the password database (not `LG_USERNAME`).
+pub fn get_cache_user() -> Result<String, String> {
+    if let Some(u) = env_nonempty("USER") {
+        return Ok(u);
+    }
+    // SAFETY: as in get_user
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if pw.is_null() || (*pw).pw_name.is_null() {
+            return Err("could not determine user name, set USER".into());
+        }
+        Ok(CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned())
+    }
+}
+
+/// Python's `shlex.quote`: quote a word for a POSIX shell.
+pub fn shell_quote(s: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "@%+=:,./_-".contains(c);
+    if !s.is_empty() && s.chars().all(safe) {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+
+/// Python's `os.path.join(a, b)` for a relative `b`.
+pub fn path_join(a: &str, b: &str) -> String {
+    if a.is_empty() || a.ends_with('/') {
+        format!("{a}{b}")
+    } else {
+        format!("{a}/{b}")
+    }
+}
+
+/// `os.path.dirname`.
+pub fn path_dirname(p: &str) -> &str {
+    match p.rfind('/') {
+        None => "",
+        Some(i) => {
+            let head = &p[..=i];
+            let trimmed = head.trim_end_matches('/');
+            if trimmed.is_empty() { head } else { trimmed }
+        }
+    }
+}
+
 /// `LG_HOSTNAME`, otherwise `gethostname()`.
 pub fn get_hostname() -> Result<String, String> {
     if let Ok(h) = std::env::var("LG_HOSTNAME") {
@@ -293,5 +339,25 @@ mod tests {
         assert!(split_host_port("").is_err());
         assert_eq!(join_host_port("::1", 1), "[::1]:1");
         assert_eq!(join_host_port("h", 1), "h:1");
+    }
+
+    #[test]
+    fn shell_quoting() {
+        assert_eq!(shell_quote("/srv/tftp/fw-1.2_x.bin"), "/srv/tftp/fw-1.2_x.bin");
+        assert_eq!(shell_quote(""), "''");
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), "'it'\"'\"'s'");
+        assert_eq!(shell_quote("$(x)"), "'$(x)'");
+    }
+
+    #[test]
+    fn paths_like_python() {
+        assert_eq!(path_join("/srv/tftp", "f"), "/srv/tftp/f");
+        assert_eq!(path_join("/srv/tftp/", "f"), "/srv/tftp/f");
+        assert_eq!(path_join("", "f"), "f");
+        assert_eq!(path_dirname("/srv/tftp/f"), "/srv/tftp");
+        assert_eq!(path_dirname("/f"), "/");
+        assert_eq!(path_dirname("f"), "");
+        assert_eq!(path_dirname("/a//f"), "/a");
     }
 }

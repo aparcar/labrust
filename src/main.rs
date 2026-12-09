@@ -1,6 +1,7 @@
 //! labrust: a minimal labgrid-client compatible client for the labgrid
 //! coordinator (gRPC, labgrid >= 24.0). It supports listing, acquiring and
-//! releasing places, power control via pdudaemon and serial console access.
+//! releasing places, power control via pdudaemon, serial console access and
+//! staging files on the place's TFTP server.
 
 mod console;
 mod error;
@@ -8,6 +9,7 @@ mod net;
 mod power;
 mod pyfmt;
 mod session;
+mod stage;
 mod telnet;
 mod util;
 
@@ -126,6 +128,14 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         logfile: Option<PathBuf>,
     },
+    /// copy a file to the place's TFTP server and print the path to load it from
+    Stage {
+        /// the file to stage
+        file: PathBuf,
+        /// optional RemoteTFTPProvider name
+        #[arg(short, long)]
+        name: Option<String>,
+    },
 }
 
 fn env_nonempty(key: &str) -> Option<String> {
@@ -181,6 +191,11 @@ async fn run(cli: Cli) -> Result<i32, CliError> {
         Command::Console { loop_, listenonly, name, logfile } => {
             let opts = console::ConsoleOptions { name, loop_, listenonly, logfile };
             console::console(&session, place, opts, proxy.as_deref()).await
+        }
+        Command::Stage { file, name } => {
+            stage::stage(&session, place, &file, name.as_deref(), proxy.as_deref(), cli.verbose)
+                .await
+                .map(|_| 0)
         }
     };
     session.close();

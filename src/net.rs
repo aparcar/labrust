@@ -25,6 +25,23 @@ pub fn ssh_connect_timeout() -> u64 {
         .unwrap_or(30)
 }
 
+/// The ssh options labgrid's `SSHConnection` uses (base options plus those of
+/// its ControlMaster connection).
+pub fn ssh_options() -> Vec<String> {
+    vec![
+        "-x".into(),
+        "-o".into(),
+        "LogLevel=ERROR".into(),
+        "-o".into(),
+        "PasswordAuthentication=no".into(),
+        "-o".into(),
+        format!("ConnectTimeout={}", ssh_connect_timeout()),
+        // same as labgrid: never ask the user to confirm host keys
+        "-o".into(),
+        "StrictHostKeyChecking=yes".into(),
+    ]
+}
+
 /// A connection tunnelled through `ssh -W`. The ssh process is killed when
 /// this is dropped.
 pub struct SshStream {
@@ -35,11 +52,7 @@ pub struct SshStream {
 impl SshStream {
     pub fn spawn(proxy: &str, host: &str, port: u16) -> io::Result<SshStream> {
         let mut child = Command::new("ssh")
-            .args(["-x", "-o", "LogLevel=ERROR", "-o", "PasswordAuthentication=no"])
-            .arg("-o")
-            .arg(format!("ConnectTimeout={}", ssh_connect_timeout()))
-            // same as labgrid: never ask the user to confirm host keys
-            .args(["-o", "StrictHostKeyChecking=yes"])
+            .args(ssh_options())
             .arg("-W")
             .arg(join_host_port(host, port))
             .arg("--")

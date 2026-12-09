@@ -1010,6 +1010,123 @@ async fn proxy_via_ssh() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `stage` copies a file into labgrid's cache on the exporter and links it
+/// into the TFTP directory. A stub ssh runs the commands locally, with
+/// /var/cache/labgrid moved into a temporary directory.
+#[tokio::test]
+async fn stage_tftp() {
+    let dir = tempdir("stage");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("ssh.log");
+    let ssh = bin.join("ssh");
+    std::fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{log}'\n\
+             case \" $* \" in *\" -W \"*) while [ \"$1\" != \"-W\" ]; do shift; done; exec socat - TCP:$2;; esac\n\
+             while [ \"$1\" != \"--\" ]; do shift; done\nshift 2\n\
+             exec sh -c \"$(printf '%s' \"$1\" | sed 's#/var/cache/labgrid#{dir}/cache#g')\"\n",
+            log = log.display(),
+            dir = dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let (c, addr) = setup(1, 1).await;
+    let tftp = dir.join("tftp");
+    c.add_resource(resource(
+        "g",
+        "RemoteTFTPProvider",
+        "RemoteTFTPProvider",
+        // labgrid appends the link path after `internal` to `external`
+        vec![("host", sv("exp.example")), ("internal", sv(&format!("{}/", tftp.display()))), ("external", sv("boards/"))],
+    ));
+    c.st.lock().unwrap().places.get_mut("board").unwrap().matches.push(mtch("g", "RemoteTFTPProvider", None));
+    assert_eq!(run(&addr, &["-p", "board", "acquire"], b"").await.code, 0);
+
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let fw = src.join("my fw'.bin");
+    std::fs::write(&fw, b"hello\n").unwrap();
+    std::fs::write(src.join("taken.bin"), b"x").unwrap();
+    std::fs::create_dir_all(&tftp).unwrap();
+    std::fs::write(tftp.join("taken.bin"), b"not a link").unwrap();
+
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let stage = |args: Vec<String>| {
+        let (addr, path) = (addr.clone(), path.clone());
+        async move {
+            let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_labrust"))
+                .args(&args)
+                .env("PATH", path)
+                .env("LG_COORDINATOR", &addr)
+                .env("LG_USERNAME", "alice")
+                .env("LG_HOSTNAME", "box")
+                .env("USER", "alice")
+                .env_remove("LG_PROXY")
+                .stdin(Stdio::null())
+                .output();
+            let out = tokio::time::timeout(Duration::from_secs(20), out).await.expect("timeout").unwrap();
+            (
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        }
+    };
+    let args = |extra: &[&str], file: &std::path::Path| {
+        let mut a: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
+        a.extend(["-p".into(), "board".into(), "stage".into(), file.to_str().unwrap().into()]);
+        a
+    };
+    let ssh_calls = || std::fs::read_to_string(&log).unwrap_or_default().lines().map(String::from).collect::<Vec<_>>();
+
+    // first upload: prepare + copy
+    let (code, stdout, stderr) = stage(args(&[], &fw)).await;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "boards/my fw'.bin\n");
+    let link = tftp.join("my fw'.bin");
+    let cached = dir.join("cache/alice/5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03/my fw'.bin");
+    assert_eq!(std::fs::read_link(&link).unwrap(), cached);
+    assert_eq!(std::fs::read(&link).unwrap(), b"hello\n");
+    let calls = ssh_calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[0].contains("-o StrictHostKeyChecking=yes -- exp.example "), "{calls:?}");
+
+    // already cached: only relinked, not sent again
+    std::fs::remove_file(&link).unwrap();
+    let (code, stdout, stderr) = stage(args(&[], &fw)).await;
+    assert_eq!((code, stdout.as_str()), (0, "boards/my fw'.bin\n"), "{stderr}");
+    assert_eq!(std::fs::read_link(&link).unwrap(), cached);
+    assert_eq!(ssh_calls().len(), 3);
+
+    // -P reaches the exporter through the jump host (and also tunnels the
+    // coordinator connection, which the stub relays with socat)
+    if std::process::Command::new("socat").arg("-V").output().is_ok() {
+        let (code, _, stderr) = stage(args(&["-P", "jump.example"], &fw)).await;
+        assert_eq!(code, 0, "{stderr}");
+        let calls: Vec<String> = ssh_calls().into_iter().skip(3).filter(|c| c.contains("ProxyCommand")).collect();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].contains("-W '[%h]:%p' -- jump.example -- exp.example "), "{calls:?}");
+    } else {
+        eprintln!("socat not available, skipping the -P part");
+    }
+
+    // an existing file in the TFTP directory is not replaced
+    let (code, _, stderr) = stage(args(&[], &src.join("taken.bin"))).await;
+    assert_eq!(code, 1);
+    assert!(stderr.contains(&format!("Path {}/taken.bin exists but is not a symlink.", tftp.display())), "{stderr}");
+    assert_eq!(std::fs::read(tftp.join("taken.bin")).unwrap(), b"not a link");
+
+    let (code, _, stderr) = stage(args(&[], &src.join("missing.bin"))).await;
+    assert_eq!(code, 1);
+    assert!(stderr.contains("Local file") && stderr.contains("not found"), "{stderr}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// TLS to the coordinator, verified against a CA given with --cacert.
 #[tokio::test]
 async fn tls_with_cacert() {
